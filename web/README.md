@@ -1,13 +1,13 @@
 # 小Y发布工坊网页版
 
-[日常使用](../小Y发布工坊-使用说明.md) · [本机工作台](http://127.0.0.1:7818/)
+[返回仓库首页](../README.md) · [图文教程](../小Y发布工坊-使用说明.md) · [本机工作台](http://127.0.0.1:7818/)
 
 ## 运行与验证
 
-在本目录使用 Node.js 24.12 或以上版本。此机使用 `D:\nvm\v24.18.0\node.exe`。如果迁移 Node，请一起更新网页快捷方式的目标。日常使用现成构建即可，首次从源码构建可在 PowerShell 执行下面几行。
+使用 Node.js 24.12 或更高版本。下面的 PowerShell 命令从仓库根目录开始执行，本机浏览器测试使用安装在默认位置的 Chrome。
 
 ```powershell
-Set-Location -LiteralPath 'E:\MatrixMedia\web'
+Set-Location -LiteralPath .\web
 npm.cmd ci
 npm.cmd run build
 npm.cmd test
