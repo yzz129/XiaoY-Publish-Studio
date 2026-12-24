@@ -50,9 +50,11 @@ export function pendingItems(o) {
 export function needsReview(kind, o) {
   return kind !== 'video' || o?.manual === true || pendingItems(o).length > 0
 }
-export function describeDy(kind, o) {
+export function describeDy(kind, o, direct = false) {
   if (!o) return []
   const lines = [declarations[o.statement]]
+  if (kind !== 'video' && o.visibility && o.visibility !== '平台默认')
+    lines.push('可见范围 · ' + o.visibility)
   if (kind === 'video') {
     lines.push('可见范围 · ' + o.visibility, '允许保存 · ' + o.download)
     if (o.collection) lines.push('合集 · ' + o.collection)
@@ -61,6 +63,6 @@ export function describeDy(kind, o) {
   }
   if (o.nativeAt)
     lines.push('抖音定时 · ' + new Date(o.nativeAt).toLocaleString('zh-CN') + '，确认后立即上传')
-  if (needsReview(kind, o)) lines.push('抖音页面需手动确认', ...pendingItems(o))
+  if (!direct && needsReview(kind, o)) lines.push('抖音页面需手动确认', ...pendingItems(o))
   return lines
 }

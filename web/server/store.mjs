@@ -1,5 +1,5 @@
 import { channelOptions, channelCopy } from './options.mjs'
-import { supports } from '../shared/channels.js'
+import { supports, requiresManual, directIssue } from '../shared/channels.js'
 import { DatabaseSync } from 'node:sqlite'
 import { types } from '../shared/publish.js'
 import { check, str, checkNative, dyOptions } from './options.mjs'
@@ -23,14 +23,26 @@ export const definitions = [
 export const day = (time = Date.now()) => new Date(time + 28800000).toISOString().slice(0, 10)
 export { check }
 export const uuid = () => randomUUID().replaceAll('-', '').slice(0, 16)
+const profileId = (pt, reference) =>
+  reference
+    ? createHash('sha256')
+        .update(pt + '\n' + reference)
+        .digest('hex')
+    : null
 export class Studio extends EventEmitter {
-  constructor(root) {
+  constructor(root, { desktop = false } = {}) {
     super()
+    this.desktop = desktop
+    this.readyFields = desktop ? 'desktop_ready=?,desktop_checked=?' : 'ready=?,checked=?'
+    this.queueScope = "COALESCE(json_extract(options,'$.desktop'),0)=" + Number(desktop)
     this.root = root
     for (const folder of ['media', 'profiles', 'temp']) mkdirSync(join(root, folder), { recursive: true })
     this.db = new DatabaseSync(join(root, 'studio.db'))
     this.db.exec(`PRAGMA foreign_keys=ON;PRAGMA busy_timeout=3000;PRAGMA journal_mode=WAL;
   CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY, pt TEXT NOT NULL,name TEXT NOT NULL,ready INTEGER DEFAULT 0,checked INTEGER, created INTEGER,UNIQUE(pt,name));
+  CREATE TABLE IF NOT EXISTS account_profiles(
+    account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    nickname TEXT, avatar BLOB, synced INTEGER, reference TEXT, auto_label TEXT);
   CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,kind TEXT,ext TEXT,size INTEGER,created INTEGER);
   CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,account TEXT REFERENCES accounts(id),video TEXT REFERENCES media(id),cover TEXT REFERENCES media(id),filename TEXT,title TEXT,description TEXT,tags TEXT,ai INTEGER,scheduled INTEGER,state TEXT,created INTEGER,updated INTEGER,message TEXT,link TEXT);
   CREATE INDEX IF NOT EXISTS queue ON tasks(state,scheduled);
@@ -39,9 +51,17 @@ export class Studio extends EventEmitter {
   CREATE UNIQUE INDEX IF NOT EXISTS no_repeat ON tasks(account,video) WHERE state NOT IN ('cancelled','blocked');
   CREATE TABLE IF NOT EXISTS snapshots(account TEXT REFERENCES accounts(id),day TEXT,at INTEGER,fans INTEGER,likes INTEGER,comments INTEGER,favorites INTEGER,source TEXT,PRIMARY KEY(account,day));
   CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY,task TEXT,at INTEGER,state TEXT,message TEXT);
+  CREATE TABLE IF NOT EXISTS work_actions(account TEXT REFERENCES accounts(id),key TEXT,title TEXT,action TEXT,at INTEGER,state TEXT,message TEXT,PRIMARY KEY(account,key));
   CREATE INDEX IF NOT EXISTS log_task ON log(task,id);`)
+    if (!this.all('PRAGMA table_info(accounts)').some((c) => c.name === 'edge'))
+      this.db.exec('ALTER TABLE accounts ADD COLUMN edge INTEGER NOT NULL DEFAULT 0')
+    for (const key of ['desktop_ready', 'desktop_checked'])
+      if (!this.all('PRAGMA table_info(accounts)').some((c) => c.name === key))
+        this.db.exec('ALTER TABLE accounts ADD COLUMN ' + key + ' INTEGER DEFAULT 0')
     if (!this.all('PRAGMA table_info(tasks)').some((c) => c.name === 'category'))
       this.db.exec("ALTER TABLE tasks ADD COLUMN category TEXT DEFAULT ''")
+    if (!this.all('PRAGMA table_info(snapshots)').some((c) => c.name === 'manual_fields'))
+      this.db.exec('ALTER TABLE snapshots ADD COLUMN manual_fields TEXT')
     const fields = this.all('PRAGMA table_info(tasks)').map((c) => c.name)
     for (const [name, def] of [
       ['kind', "TEXT NOT NULL DEFAULT 'video'"],
@@ -81,6 +101,7 @@ export class Studio extends EventEmitter {
   account(id) {
     const a = this.get('SELECT * FROM accounts WHERE id=?', id)
     check(a, '账号不存在')
+    if (this.desktop) Object.assign(a, { ready: a.desktop_ready, checked: a.desktop_checked, desktop: true })
     return a
   }
   saveAccount(body) {
@@ -100,10 +121,25 @@ export class Studio extends EventEmitter {
     this.changed()
     return this.account(id)
   }
+  chooseEdge(id, enabled) {
+    const a = this.account(id)
+    check(supports(a.pt, 'video') && typeof enabled === 'boolean', '请核对平台账号及浏览器')
+    if (!!a.edge === enabled) return a
+    check(
+      !this.get("SELECT 1 FROM tasks WHERE account=? AND state IN ('queued','running')", id),
+      '有正在执行或排队的任务，暂时不能切换浏览器'
+    )
+    this.run('UPDATE accounts SET edge=?,ready=0,checked=? WHERE id=?', Number(enabled), Date.now(), id)
+    this.changed()
+    return this.account(id)
+  }
   removeAccount(id) {
     const a = this.account(id)
     check(
       !existsSync(join(this.root, 'profiles', id)) &&
+        !existsSync(join(this.root, 'profiles-edge', id)) &&
+        !existsSync(join(this.root, 'profiles-desktop', id)) &&
+        !a.desktop_checked &&
         !a.ready &&
         !a.checked &&
         !this.get('SELECT 1 FROM tasks WHERE account=?', id) &&
@@ -115,8 +151,90 @@ export class Studio extends EventEmitter {
     return { ok: true }
   }
   markLogin(id, ready) {
-    this.run('UPDATE accounts SET ready=?,checked=? WHERE id=?', ready ? 1 : 0, Date.now(), id)
+    this.run('UPDATE accounts SET ' + this.readyFields + ' WHERE id=?', ready ? 1 : 0, Date.now(), id)
     this.changed()
+  }
+  matchesProfile(a, profile) {
+    const bound = this.get('SELECT nickname,reference FROM account_profiles WHERE account=?', a.id)
+    if (!bound || profile.gate) return false
+    return bound.reference
+      ? bound.reference === profileId(a.pt, profile.reference)
+      : !!bound.nickname && bound.nickname === profile.nickname
+  }
+  // Store only the display fields. A local label remains editable and is never the profile directory key.
+  syncProfile(id, profile, ready = true) {
+    const a = this.account(id)
+    const old = this.get('SELECT nickname,reference,auto_label FROM account_profiles WHERE account=?', id)
+    const nickname = str(profile?.nickname, 80, '平台昵称')
+    const ref = profileId(a.pt, profile?.reference)
+    if (this.desktop && (!nickname || profile?.gate)) {
+      this.markLogin(id, false)
+      return '未能读到平台账号身份，请在独立浏览器重新验证。'
+    }
+    if (this.desktop && old && (old.reference || old.nickname) && !this.matchesProfile(a, profile)) {
+      this.markLogin(id, false)
+      return '独立浏览器与原账号身份不一致或无法核对，请切换到原账号。'
+    }
+    if (ref && old?.reference && old.reference !== ref) {
+      this.markLogin(id, false)
+      return '登录账号与之前绑定的身份不同，请在平台切回原账号。'
+    }
+    if (ref && this.get('SELECT 1 FROM account_profiles WHERE reference=? AND account<>?', ref, id)) {
+      this.markLogin(id, false)
+      return '这个平台账号已经绑定在另一个位置，请在平台切换账号后重试。'
+    }
+    if (!nickname) {
+      this.markLogin(id, ready)
+      return ''
+    }
+    const avatar = profile.avatar
+    if (avatar)
+      check(
+        Buffer.isBuffer(avatar) &&
+          avatar.length <= 524288 &&
+          avatar.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
+        '头像格式异常'
+      )
+    const stamp = Date.now()
+    const managed =
+      old?.auto_label === a.name ||
+      (!old && a.name.startsWith(a.pt + '-') && /^[1-9]\d*$/.test(a.name.slice(a.pt.length + 1)))
+    let label = a.name
+    if (managed) {
+      const truncate = (n) => Array.from(nickname).slice(0, n).join('')
+      label = truncate(32)
+      for (
+        let i = 2;
+        this.get('SELECT 1 FROM accounts WHERE pt=? AND name=? AND id<>?', a.pt, label, id);
+        i++
+      ) {
+        const suffix = ' · ' + i
+        label = truncate(32 - suffix.length) + suffix
+      }
+    }
+    this.txn(() => {
+      this.run(
+        'UPDATE accounts SET name=?,' + this.readyFields + ' WHERE id=?',
+        label,
+        ready ? 1 : 0,
+        stamp,
+        id
+      )
+      this.run(
+        `INSERT INTO account_profiles(account,nickname,avatar,synced,reference,auto_label) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(account) DO UPDATE SET nickname=excluded.nickname,
+        avatar=COALESCE(excluded.avatar,account_profiles.avatar),synced=excluded.synced,
+        reference=COALESCE(excluded.reference,account_profiles.reference),auto_label=excluded.auto_label`,
+        id,
+        nickname,
+        avatar || null,
+        stamp,
+        ref,
+        managed ? label : null
+      )
+    })
+    this.changed()
+    return ''
   }
   asset(id, kind) {
     const row = this.get('SELECT * FROM media WHERE id=?', id || '')
@@ -125,7 +243,35 @@ export class Studio extends EventEmitter {
     check(existsSync(path) && statSync(path).size === row.size, '素材已移动或发生变化')
     return { ...row, path }
   }
-  create(body) {
+  privateTest({ id, marker, image, confirm }) {
+    const a = this.account(id)
+    check(a.ready && (a.desktop || a.edge), '请先连接独立浏览器并验证登录')
+    check(
+      typeof marker === 'string' && /^[A-F0-9]{12}$/.test(marker) && confirm === 'private-photo',
+      '请确认仅自己可见的图文测试'
+    )
+    const title = '工坊自检 ' + marker
+    check(!this.get('SELECT 1 FROM tasks WHERE title=?', title), '该编号已使用，请先查询原任务')
+    check(
+      !this.get("SELECT 1 FROM tasks WHERE account=? AND state IN ('queued','running')", id),
+      '请先等待账号任务完成'
+    )
+    const options = { visibility: '仅自己可见', statement: 'none' }
+    return this.create(
+      {
+        accounts: [id],
+        kind: 'photo',
+        title,
+        description: title,
+        files: [{ id: image, name: marker + '.png' }],
+        dy: options,
+        channels: { [a.pt]: options },
+      },
+      true,
+      true
+    )
+  }
+  create(body, direct = false, privateTest = false) {
     const { accounts, files = [] } = body
     const kind = body.kind ?? 'video'
     check(typeof kind === 'string' && Object.hasOwn(types, kind), '未知的作品类型')
@@ -220,6 +366,8 @@ export class Studio extends EventEmitter {
               if (typeof f[key] === 'number' && Number.isFinite(f[key]) && f[key] > 0) info[key] = f[key]
             }
           const extra = JSON.stringify({
+            ...(privateTest ? { privateTest: true } : {}),
+            ...(this.desktop ? { desktopDraft: true } : {}),
             dy: douyin,
             images,
             info,
@@ -252,6 +400,7 @@ export class Studio extends EventEmitter {
           jobs.push(key)
         }
       }
+      if (direct) this.enqueueDirect(jobs)
       return jobs
     })
     this.changed()
@@ -259,7 +408,9 @@ export class Studio extends EventEmitter {
   }
   task(id) {
     const row = this.get(
-      'SELECT t.*,a.pt,a.name,a.ready FROM tasks t JOIN accounts a ON a.id=t.account WHERE t.id=?',
+      'SELECT t.*,a.pt,a.name,' +
+        (this.desktop ? 'a.desktop_ready' : 'a.ready') +
+        ' AS ready FROM tasks t JOIN accounts a ON a.id=t.account WHERE t.id=?',
       id
     )
     check(row, '任务不存在')
@@ -268,10 +419,61 @@ export class Studio extends EventEmitter {
     delete row.fingerprint
     return { ...row, images: [], summary: '', ...extra }
   }
+  // Create/replace and queue the entire selection in a single SQLite transaction.
+  // Never promote a pending, stale, or already dispatched job.
+  enqueueDirect(ids) {
+    for (const id of ids) {
+      const t = this.task(id)
+      check(t.state === 'draft', '任务已处理，请刷新后核对')
+      const issue = directIssue(t.pt, t.kind, t.dy || t.channel)
+      if (t.privateTest)
+        check(
+          (t.dy || t.channel).visibility === '仅自己可见' && (this.desktop || this.account(t.account).edge),
+          '私密测试未锁定仅自己可见'
+        )
+      check(!issue, t.pt + ' · ' + t.name + '，' + issue)
+      const opts = JSON.parse(this.get('SELECT options FROM tasks WHERE id=?', id).options)
+      opts.direct = true
+      if (this.desktop) opts.desktop = true
+      else delete opts.desktop
+      if (t.pt === '小红书' && t.kind === 'video') opts.channel.autoSubmit = true
+      this.run('UPDATE tasks SET options=? WHERE id=?', JSON.stringify(opts), id)
+      this.preflight(id)
+      this.setState(
+        id,
+        'queued',
+        t.scheduled ? '已安排定时直发' : t.dy?.nativeAt ? '已安排提交抖音排期' : '一键发布，等待执行'
+      )
+    }
+  }
+  publishDrafts(rows) {
+    check(Array.isArray(rows) && rows.length && rows.length <= 100, '请选择 1 至 100 份草稿')
+    const ids = this.txn(() => {
+      const selected = rows.map((row) => {
+        check(typeof row?.id === 'string', '请重新选择草稿')
+        const t = this.task(row.id)
+        check(t.updated === row.updated && t.account === row.account, '草稿已变化，请刷新后重新选择')
+        return t.id
+      })
+      this.enqueueDirect(selected)
+      return selected
+    })
+    this.changed()
+    return { ids }
+  }
   preflight(id) {
     const t = this.task(id)
     check(t.state === 'draft', '任务已处理，请刷新后核对')
     check(t.ready, '请先扫码并验证账号 ' + t.name)
+    if (t.pt === '小红书' && (t.direct || !requiresManual(t.pt, t.kind, t.channel))) {
+      const other = this.get(
+        "SELECT id,filename FROM tasks WHERE account=? AND title=? AND id<>? AND state IN ('queued','running','review','verified','submitted','confirmed') LIMIT 1",
+        t.account,
+        t.title,
+        t.id
+      )
+      check(!other, '此账号另有同名任务，请先核对「' + other?.filename + '」或更换标题')
+    }
     check(!t.scheduled || t.scheduled > Date.now(), '排期已过，请重新安排')
     if (t.video) this.asset(t.video, 'video')
     for (const img of t.images) this.asset(img.id, 'image')
@@ -292,6 +494,11 @@ export class Studio extends EventEmitter {
     this.txn(() => {
       for (const id of ids) {
         const t = this.preflight(id)
+        this.run(
+          "UPDATE tasks SET options=json_set(options, '$.desktop', ?) WHERE id=?",
+          Number(this.desktop),
+          id
+        )
         this.setState(
           id,
           'queued',
@@ -323,6 +530,22 @@ export class Studio extends EventEmitter {
     this.changed()
     return { ok: true }
   }
+  restoreVideo(id, confirmed, updated) {
+    this.txn(() => {
+      const t = this.task(id)
+      check(t.pt === '小红书' && t.kind === 'video' && t.video, '仅支持小红书视频笔记')
+      check(t.state === 'review' && t.updated === updated && confirmed === t.id, '请重新核对任务和未发布状态')
+      this.asset(t.video, 'video')
+      if (t.cover) this.asset(t.cover, 'image')
+      const options = JSON.parse(this.get('SELECT options FROM tasks WHERE id=?', id).options)
+      delete options.direct
+      options.channel = { statement: t.ai ? 'ai_generated' : 'none', ...t.channel, autoSubmit: false }
+      this.run('UPDATE tasks SET options=?, scheduled=0 WHERE id=?', JSON.stringify(options), id)
+      this.setState(id, 'draft', '已核对未发布，恢复为草稿。未重新排期或提交。')
+    })
+    this.changed()
+    return { id }
+  }
   resolveTask(id, state) {
     const current = this.task(id)
     check(['review', 'blocked'].includes(current.state), '该任务无需核对')
@@ -344,11 +567,17 @@ export class Studio extends EventEmitter {
         this.setState(t.id, 'review', '上次执行中断，请先到平台核对，不自动重试')
     })
   }
-  claim() {
+  claim(busy = new Set()) {
     return this.txn(() => {
+      const skip = busy.size ? ' AND account NOT IN (' + Array.from(busy, () => '?').join(',') + ')' : ''
       const t = this.get(
-        "SELECT id FROM tasks WHERE state='queued' AND scheduled<=? ORDER BY CASE WHEN scheduled=0 THEN updated ELSE scheduled END,created,rowid LIMIT 1",
-        Date.now()
+        "SELECT id FROM tasks WHERE state='queued' AND " +
+          this.queueScope +
+          ' AND scheduled<=?' +
+          skip +
+          ' ORDER BY CASE WHEN scheduled=0 THEN updated ELSE scheduled END,created,rowid LIMIT 1',
+        Date.now(),
+        ...busy
       )
       if (!t) return
       const job = this.task(t.id)
@@ -366,28 +595,47 @@ export class Studio extends EventEmitter {
   }
   snapshot(id, body, source = '手动录入') {
     this.account(id)
-    const values = ['fans', 'likes', 'comments', 'favorites'].map((k) => {
+    const now = Date.now()
+    const today = day(now)
+    const existing = this.get('SELECT * FROM snapshots WHERE account=? AND day=?', id, today)
+    const fields = ['fans', 'likes', 'comments', 'favorites']
+    // Older manual snapshots predate per-field protection. Keep all their non-empty values.
+    const manual = new Set(
+      existing?.manual_fields?.split(',').filter(Boolean) ??
+        fields.filter((k) => existing?.source === '手动录入' && existing[k] != null)
+    )
+    const values = fields.map((k) => {
       const v = body[k]
       if (v == null || v === '') return null
-      check(Number.isSafeInteger(+v) && +v >= 0, '数据需要填写非负整数')
+      check(
+        (typeof v === 'number' || (typeof v === 'string' && /^\d+$/.test(v))) &&
+          Number.isSafeInteger(+v) &&
+          +v >= 0,
+        '数据需要填写非负整数'
+      )
+      if (source === '平台同步' && manual.has(k)) return null
+      if (source === '手动录入') manual.add(k)
       return +v
     })
+    if (source === '平台同步' && values.every((n) => n === null)) return { saved: false }
     check(
       values.some((n) => n !== null),
       '尚未读到数据，请核对平台页面或手动录入'
     )
     this.run(
-      `INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account,day) DO UPDATE SET at=excluded.at,
+      `INSERT INTO snapshots(account,day,at,fans,likes,comments,favorites,source,manual_fields)
+  VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account,day) DO UPDATE SET at=excluded.at,
   fans=COALESCE(excluded.fans,fans),likes=COALESCE(excluded.likes,likes),comments=COALESCE(excluded.comments,comments),
-  favorites=COALESCE(excluded.favorites,favorites),source=excluded.source`,
+  favorites=COALESCE(excluded.favorites,favorites),source=excluded.source,manual_fields=excluded.manual_fields`,
       id,
-      day(),
-      Date.now(),
+      today,
+      now,
       ...values,
-      source
+      source,
+      [...manual].join(',')
     )
     this.changed()
-    return { ok: true }
+    return { ok: true, saved: true }
   }
   list(query = {}) {
     let where = ' WHERE 1=1',
@@ -423,7 +671,7 @@ export class Studio extends EventEmitter {
       count,
       page,
       rows: this.all(
-        "SELECT t.id,t.kind,t.title,t.account,t.state,t.scheduled,json_extract(t.options,'$.dy.nativeAt') AS nativeAt,t.updated,t.message,t.link,a.name,a.pt" +
+        "SELECT t.id,t.kind,t.title,t.account,t.state,t.scheduled,json_extract(t.options,'$.dy.nativeAt') AS nativeAt,json_extract(t.options,'$.info.width') AS width,json_extract(t.options,'$.info.height') AS height,t.updated,t.message,t.link,a.name,a.pt" +
           base +
           ' ORDER BY t.updated DESC,t.rowid DESC LIMIT 20 OFFSET ?',
         ...params,
@@ -442,7 +690,14 @@ export class Studio extends EventEmitter {
     )
     return {
       counts,
-      accounts: this.all('SELECT * FROM accounts ORDER BY created,rowid'),
+      otherQueue: this.get(
+        "SELECT count(*) AS n FROM tasks WHERE state='queued' AND NOT (" + this.queueScope + ')'
+      ).n,
+      accounts: this.all(
+        'SELECT a.*,p.nickname,p.synced,CASE WHEN p.avatar IS NOT NULL THEN p.synced END AS avatarAt FROM accounts a LEFT JOIN account_profiles p ON p.account=a.id ORDER BY a.created,a.rowid'
+      ).map((a) =>
+        this.desktop ? { ...a, ready: a.desktop_ready, checked: a.desktop_checked, desktop: true } : a
+      ),
       platforms: definitions,
       recent: this.all(
         `SELECT t.id,t.kind,t.title,t.state,t.updated,coalesce(nullif(t.scheduled,0),json_extract(t.options,'$.dy.nativeAt'),0) AS scheduled,a.name,a.pt FROM tasks t JOIN accounts a ON t.account=a.id WHERE t.state!='cancelled' ORDER BY t.updated DESC,t.rowid DESC LIMIT 4`

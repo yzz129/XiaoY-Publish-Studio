@@ -31,7 +31,15 @@ function updateType() {
         {{ expanded ? '收起' : '展开更多' }}<ChevronDown />
       </button>
     </div>
-    <div class="edit-grid channel-core" v-if="pt !== '哔哩哔哩' || form.kind !== 'photo'">
+    <div class="edit-grid channel-core">
+      <template v-if="pt === '哔哩哔哩'">
+        <label for="bili-visibility">谁可以看</label>
+        <select id="bili-visibility" v-model="o.visibility">
+          <option value="">平台默认</option>
+          <option>公开</option>
+          <option>仅自己可见</option>
+        </select>
+      </template>
       <template v-if="pt === '小红书'">
         <label for="xhs-collection">笔记合集</label>
         <input
@@ -53,7 +61,7 @@ function updateType() {
         <div class="radios">
           <label class="check" v-for="v of ['', '自制', '转载']"
             ><input type="radio" name="copyright" :value="v" v-model="o.copyright" @change="updateType" />{{
-              v || '在 B 站选择'
+              v || '暂未选择'
             }}</label
           >
         </div>
@@ -71,7 +79,7 @@ function updateType() {
           id="bili"
           v-model.trim="o.category"
           maxlength="40"
-          placeholder="选择或输入准确分区，留空在 B 站选择"
+          placeholder="一键发布需选择或输入准确分区"
         />
         <datalist id="bili-areas">
           <option
@@ -118,23 +126,21 @@ function updateType() {
       </template>
     </div>
     <p class="hint" v-if="pt === '哔哩哔哩' && form.kind === 'photo'">
-      将打开 B 站动态页。请从任务详情复制文案、下载图片，在动态编辑器中排版并发布。
+      图片按当前顺序发布，任务名称只在工坊内显示。
     </p>
-    <p class="hint" v-else-if="!video">
-      图文和长文需要在平台核对排版、配图与声明并完成发布。未找到对应编辑器时可从任务详情复制文案、下载素材。
-    </p>
-    <p class="hint" v-else-if="pt === '小红书'">
-      尝试填写标题、正文、话题、声明、合集和可见范围。请在小红书核对封面与设置后发布。
-    </p>
-    <p class="hint" v-else-if="pt === '哔哩哔哩'">
-      转载稿件、未指定稿件类型或分区时，将停在 B 站投稿页。填写来源后仍需在平台核对。
-    </p>
-    <p class="hint" v-else>
-      商品按完整名称匹配。禁止下载和商品设置无法确认时会停止提交。指定可见范围时会尝试预选，需手动确认。
-    </p>
+    <p class="hint" v-else-if="!video">一键发布会核对正文、配图和声明。文章配图按顺序附在文末。</p>
+    <template v-else-if="pt === '小红书'">
+      <label class="check final-check" for="xhs-auto">
+        <input id="xhs-auto" type="checkbox" v-model="o.autoSubmit" @change="o.manual = false" />
+        使用「核对发布」时也自动提交视频笔记
+      </label>
+      <p class="hint">选好可见范围就能一键发布，无需勾选上项。</p>
+    </template>
+    <p class="hint" v-else-if="pt === '哔哩哔哩'">请填写分区和稿件类型。转载稿件还需填写准确来源。</p>
+    <p class="hint" v-else>商品按完整名称匹配。直发前会核对指定的可见范围和下载权限。</p>
     <div v-if="expanded" class="more-dy" id="channel-more">
       <h3>在{{ channels[pt].short }}页面选择</h3>
-      <p class="hint">填写后会生成待确认清单，等你在平台核对并提交。可用选项以该账号页面为准。</p>
+      <p class="hint">以下额外选项仅用于核对发布。一键发布时请留空。</p>
       <div class="extra-grid">
         <template v-for="f of fields" :key="f.key">
           <label v-if="f.key !== 'visibility'"

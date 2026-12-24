@@ -1,5 +1,9 @@
 import { videoOptions, stageOther, openEditor, prepareVisibility } from './channels.mjs'
 import { creatorUrl, supports } from '../shared/channels.js'
+import { LoginFlow } from './login.mjs'
+import { automaticXhs, publishXhs } from './xhs.mjs'
+import { publishDirect } from './direct.mjs'
+import { onCreator, watchProfile } from './profile.mjs'
 import { join } from 'node:path'
 import { existsSync, createReadStream } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -82,10 +86,12 @@ export function outcome(reply) {
   }
 }
 export class Browsers {
-  constructor(db) {
+  constructor(db, { executable = '' } = {}) {
     this.db = db
+    this.executable = executable
     this.sessions = new Map()
     this.busy = new Set()
+    this.login = new LoginFlow(this, db)
   }
   async exclusive(id, fn) {
     check(!this.busy.has(id), '此账号正在操作，请稍后再试')
@@ -96,22 +102,36 @@ export class Browsers {
       this.busy.delete(id)
     }
   }
-  async open(a) {
+  async open(a, headless = false) {
+    if (this.db.desktop)
+      check(
+        this.executable && existsSync(this.executable) && a.desktop,
+        '工坊自带浏览器不可用，请检查程序目录'
+      )
     const active = this.sessions.get(a.id)
     if (active?.connected) return active
-    const exe = [
-      process.env.XY_CHROME,
-      'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    const edge = [
       'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-    ].find((v) => v && existsSync(v))
-    check(exe, '未找到 Chrome 或 Edge')
+      'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    ]
+    const exe = this.db.desktop
+      ? this.executable
+      : (a.edge
+          ? edge
+          : [process.env.XY_CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe', ...edge]
+        ).find((v) => v && existsSync(v))
+    check(exe, a.edge ? '未找到 Microsoft Edge，请检查安装路径' : '未找到 Chrome 或 Edge')
     const { default: puppeteer } = await import('puppeteer-core')
     const browser = await puppeteer.launch({
       executablePath: exe,
-      headless: false,
+      headless,
       pipe: true,
       defaultViewport: null,
-      userDataDir: join(this.db.root, 'profiles', a.id),
+      userDataDir: join(
+        this.db.root,
+        this.db.desktop ? 'profiles-desktop' : a.edge ? 'profiles-edge' : 'profiles',
+        a.id
+      ),
       args: ['--no-first-run', '--no-default-browser-check'],
       timeout: 30000,
     })
@@ -129,6 +149,7 @@ export class Browsers {
     return page
   }
   async visit(a, area) {
+    if (!area && !a.ready && selectors[a.pt]) return this.login.start([a.id])
     return this.exclusive(a.id, async () => {
       const site = sites[a.pt]
       const kind = typeof area === 'string' && area.startsWith('publish:') ? area.slice(8) : ''
@@ -145,51 +166,71 @@ export class Browsers {
       return { ok: true }
     })
   }
-  async validate(a, p) {
+  async checkUpload(a, p, signal) {
     const selector = selectors[a.pt]
     check(selector, '请在该平台的创作者中心管理登录')
-    let ready = false
     try {
-      await p.waitForSelector(selector, { timeout: 16000 })
-      ready = new URL(p.url()).origin === new URL(sites[a.pt].upload).origin
-    } catch {}
+      await p.waitForSelector(selector, { timeout: 16000, signal })
+      if (new URL(p.url()).origin !== new URL(sites[a.pt].upload).origin) return false
+      return await p.evaluate(
+        () =>
+          !/(?:扫码登录|手机号登录|验证码登录|请先登录|安全验证|扫码登陆|滑动验证)/.test(
+            document.body?.innerText?.slice(0, 2500) || ''
+          )
+      )
+    } catch {
+      return false
+    }
+  }
+  async validate(a, p) {
+    const ready = await this.checkUpload(a, p)
     this.db.markLogin(a.id, ready)
     return ready
   }
   async verify(a) {
-    return this.exclusive(a.id, async () => {
-      check(selectors[a.pt], '请在该平台的创作者中心管理登录')
-      const active = this.sessions.has(a.id)
-      const page = await this.page(a, sites[a.pt].upload)
-      if (!(await this.validate(a, page))) {
-        await page.bringToFront().catch(() => {})
-        check(false, '还没看到上传入口，请完成登录或平台验证后再检查')
-      }
-      await page.close().catch(() => {})
-      if (!active) await this.sessions.get(a.id)?.close()
-      return { ok: true }
-    })
+    return this.login.start([a.id])
   }
-  async collect(a) {
+  async collect(a, save = false) {
     return this.exclusive(a.id, async () => {
-      const active = this.sessions.has(a.id)
-      const p = await this.page(a, sites[a.pt].index)
+      const supported = !!selectors[a.pt]
+      if (save) check(supported && a.ready, '请先验证账号')
+      const active = this.sessions.get(a.id)?.connected
+      const browser = await this.open(a, true)
+      let p, profile
       try {
-        for (let i = 0; i < 5; i++) {
-          await delay(1400)
-          if (new URL(p.url()).origin !== new URL(sites[a.pt].index).origin) break
-          const metrics = metricsFromText(await p.evaluate(() => document.body.innerText))
-          if (Object.keys(metrics).length) return { metrics }
+        p = await browser.newPage()
+        if (supported) profile = watchProfile(p, a.pt)
+        await p.goto(sites[a.pt].index, { waitUntil: 'domcontentloaded', timeout: 30000 })
+        let matched = false
+        for (let i = 0; i < 12; i++) {
+          await delay(800)
+          check(onCreator(p, a.pt), '请在账号管理中重新验证登录')
+          if (!profile) {
+            const metrics = metricsFromText(await p.evaluate(() => document.body?.innerText || ''))
+            if (Object.keys(metrics).length) return { metrics }
+            continue
+          }
+          const info = await profile.read()
+          matched = this.db.matchesProfile(a, info)
+          if (!matched) continue
+          const metrics = await profile.metrics()
+          if (!Object.keys(metrics).length || !onCreator(p, a.pt)) continue
+          if (metrics.fans == null && i < 11) continue
+          if (!save) return { metrics }
+          return { metrics, ...this.db.snapshot(a.id, metrics, '平台同步') }
         }
+        check(!supported || matched, '无法核对登录身份，请到账号管理同步资料')
         return { metrics: {} }
       } finally {
-        if (active) await p.close().catch(() => {})
-        else await this.sessions.get(a.id)?.close()
+        profile?.stop()
+        if (active) await p?.close().catch(() => {})
+        else await browser.close().catch(() => {})
       }
     })
   }
   async publish(t) {
     const a = this.db.account(t.account)
+    check(!this.db.desktop || (a.desktop && a.ready && t.desktop), '请先在桌面版连接此账号的独立浏览器')
     return this.exclusive(a.id, async () => {
       const video = t.video && this.db.asset(t.video, 'video'),
         cover = t.cover && this.db.asset(t.cover, 'image')
@@ -199,17 +240,19 @@ export class Browsers {
       if (horizontal) await intact(horizontal)
       if (video) await intact(video)
       if (cover) await intact(cover)
+      if (t.direct && t.kind !== 'video') return publishDirect(this, a, t, { video, cover, images })
       const code = definitions.find((p) => p.pt === a.pt)?.code
       const fn = require('../engine/publish.cjs')[code]
       check(fn, '平台暂未接入自动发布')
       const active = this.sessions.has(a.id)
-      const page = await this.page(a, sites[a.pt].upload)
-      if (!(await this.validate(a, page)))
-        return { state: 'blocked', message: '未识别到登录后的上传入口，未上传' }
-      if (a.pt === '抖音' && t.kind !== 'video') return stagePost(page, t, video ? [video] : images)
-      if (t.kind !== 'video') return stageOther(page, t, images)
-      // MatrixMedia uses the pre-22 Puppeteer helper in a few places.
-      if (!page.waitForTimeout) page.waitForTimeout = delay
+      let page
+      if (!t.direct && !automaticXhs(t)) {
+        page = await this.page(a, sites[a.pt].upload)
+        if (!(await this.validate(a, page)))
+          return { state: 'blocked', message: '未识别到登录后的上传入口，未上传' }
+        if (a.pt === '抖音' && t.kind !== 'video') return stagePost(page, t, video ? [video] : images)
+        if (t.kind !== 'video') return stageOther(page, t, images)
+      }
       const data = {
         taskId: t.id,
         pt: a.pt,
@@ -243,52 +286,76 @@ export class Browsers {
         Object.assign(data, options)
         Object.assign(data.data, metadata)
       }
-      let reply, timeout
-      try {
-        const expired = new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(Error('上传超时')), 45 * 60 * 1000)
-        })
-        await Promise.race([
-          fn(
-            page,
-            data,
-            { isDestroyed: () => page.isClosed() },
-            {
-              reply: (_, v) => {
-                reply ??= v
-              },
-            }
-          ),
-          expired,
-        ])
-        const result = outcome(reply)
-        if (reply?.manual) result.message += await prepareVisibility(page, t)
-        if (result.state === 'verified' || result.state === 'scheduled') {
-          await page.close().catch(() => {})
-          if (!active) await this.sessions.get(a.id)?.close()
+      // Also force staging with older engine bundles during a rolling update.
+      if (a.pt === '小红书') data.manualFinish = true
+      const runHandler = async (tab) => {
+        if (!tab.waitForTimeout) tab.waitForTimeout = delay
+        let reply, timeout
+        try {
+          const expired = new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(Error('上传超时')), 45 * 60 * 1000)
+          })
+          await Promise.race([
+            fn(
+              tab,
+              data,
+              { isDestroyed: () => tab.isClosed() },
+              {
+                reply: (_, v) => {
+                  reply ??= v
+                },
+              }
+            ),
+            expired,
+          ])
+          return reply
+        } catch (err) {
+          if (err.message === '上传超时') await tab.close().catch(() => {})
+          throw err
+        } finally {
+          clearTimeout(timeout)
         }
-        return result
-      } catch (err) {
-        if (err.message === '上传超时') await page.close().catch(() => {})
-        throw err
-      } finally {
-        clearTimeout(timeout)
       }
+      if (automaticXhs(t)) {
+        return publishXhs(this, a, t, video, cover, async (tab) => (await runHandler(tab))?.manual === 'xhs')
+      }
+      if (t.direct) {
+        return publishDirect(this, a, t, { video, cover, images }, async (tab, submit) => {
+          let result,
+            attempted = false
+          data.submitDirect = async () => {
+            check(!attempted, '任务已处理')
+            attempted = true
+            result = await submit()
+          }
+          const reply = await runHandler(tab)
+          return result || outcome(reply)
+        })
+      }
+      const reply = await runHandler(page)
+      const result = outcome(reply)
+      if (reply?.manual) result.message += await prepareVisibility(page, t)
+      if (result.state === 'verified' || result.state === 'scheduled') {
+        await page.close().catch(() => {})
+        if (!active) await this.sessions.get(a.id)?.close()
+      }
+      return result
     })
   }
 }
 export function scheduler(db, driver) {
   let running = false,
     closed = false,
+    paused = false,
     timer
   async function tick() {
-    if (running || closed) return
+    if (running || closed || paused) return
     running = true
     clearTimeout(timer)
     try {
       for (;;) {
-        if (closed) break
-        const task = db.claim()
+        if (closed || paused) break
+        const task = db.claim(driver.busy)
         if (task === undefined) break
         db.changed()
         if (!task) continue
@@ -307,14 +374,20 @@ export function scheduler(db, driver) {
       }
     } finally {
       running = false
-      if (!closed) {
-        const next = db.get("SELECT min(scheduled) AS at FROM tasks WHERE state='queued'").at
-        if (next != null) timer = setTimeout(tick, Math.max(10, Math.min(next - Date.now(), 60000)))
+      if (!closed && !paused) {
+        const next = db.get(
+          "SELECT min(scheduled) AS at FROM tasks WHERE state='queued' AND " + (db.queueScope || '1')
+        ).at
+        if (next != null)
+          timer = setTimeout(
+            tick,
+            Math.max(driver.busy?.size ? 1000 : 10, Math.min(next - Date.now(), 60000))
+          )
       }
     }
   }
   const wake = () => {
-    if (!running && !closed) {
+    if (!running && !closed && !paused) {
       clearTimeout(timer)
       timer = setTimeout(tick, 15)
     }
@@ -322,9 +395,15 @@ export function scheduler(db, driver) {
   db.on('update', wake)
   db.recover()
   wake()
-  return () => {
-    closed = true
+  function pause() {
+    paused = true
     clearTimeout(timer)
     db.off('update', wake)
   }
+  const stop = () => {
+    closed = true
+    pause()
+  }
+  stop.pause = pause
+  return stop
 }

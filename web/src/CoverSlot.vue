@@ -52,7 +52,7 @@ async function capture() {
         wide
           ? '4:3 · 适用于横屏'
           : form.kind !== 'video'
-            ? '请在平台确认'
+            ? '选填 · 直发时核对预览'
             : form.platform === '哔哩哔哩'
               ? '16:9 · 横版截帧'
               : '3:4 · 适用于竖屏'

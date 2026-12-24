@@ -61,7 +61,10 @@ export async function selectTab(page, kind) {
     .waitForFunction(
       (label) => {
         const choices = [...document.querySelectorAll('[role=tab],button,a,span,div,li')].filter(
-          (el) => el.getClientRects().length && el.innerText?.trim() === label
+          (el) =>
+            el.getClientRects().length &&
+            el.innerText?.trim() === label &&
+            !el.closest('aside,[role=tooltip],[role=menuitem],[role=menu]')
         )
         const nodes = choices.filter((el) => !choices.some((other) => el !== other && el.contains(other)))
         if (nodes.length !== 1) return false

@@ -31,8 +31,9 @@ export function dyOptions(body, kind) {
     )
     checkNative(dy.nativeAt)
   }
+  dy.visibility = raw.visibility ?? dy.visibility
+  check(visibility.includes(dy.visibility), '请检查抖音可见范围')
   if (kind === 'video') {
-    dy.visibility = raw.visibility ?? dy.visibility
     dy.download = raw.download ?? dy.download
     check(visibility.includes(dy.visibility) && downloads.includes(dy.download), '请检查可见范围和下载权限')
     dy.collection = str(raw.collection, 80, '合集')
@@ -56,7 +57,13 @@ export function channelOptions(body, pt, kind) {
     typeof o.statement === 'string' && Object.hasOwn(channels[pt].statements, o.statement),
     pt + '不支持该创作声明'
   )
-  if (pt === '小红书') o.collection = str(raw.collection, 80, '小红书合集')
+  if (pt === '小红书') {
+    o.collection = str(raw.collection, 80, '小红书合集')
+    if (kind === 'video' && raw.autoSubmit === true && !o.manual) {
+      check(raw.visibility, '请为自动发布选择笔记可见范围')
+      o.autoSubmit = true
+    }
+  }
   if (pt === '哔哩哔哩' && kind !== 'photo') {
     o.category = str(raw.category ?? body.category, 40, 'B 站分区')
     o.copyright = str(raw.copyright, 10, '稿件类型')

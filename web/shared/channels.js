@@ -1,4 +1,4 @@
-import { declarations, describeDy, needsReview } from './publish.js'
+import { declarations, describeDy, needsReview, pendingItems } from './publish.js'
 
 export const channels = {
   抖音: {
@@ -72,6 +72,7 @@ export function typeLabel(pt, kind) {
   return channels[pt]?.modes[kind] || ''
 }
 export function creatorUrl(pt, kind) {
+  if (pt === '抖音' && kind !== 'video') return 'https://creator.douyin.com/creator-micro/content/upload'
   if (pt === '哔哩哔哩' && kind === 'photo') return 'https://t.bilibili.com/'
   if (pt === '哔哩哔哩' && kind === 'article') return 'https://member.bilibili.com/platform/upload/text/edit'
   if (pt === '小红书' && kind === 'photo')
@@ -81,6 +82,7 @@ export function creatorUrl(pt, kind) {
 export const blankSettings = () => ({
   statement: 'none',
   manual: false,
+  autoSubmit: false,
   category: '',
   copyright: '',
   source: '',
@@ -139,6 +141,7 @@ export function checklist(pt, kind) {
     ]
   if (pt === '哔哩哔哩')
     return [
+      { key: 'visibility', name: '谁可以看', choices: ['公开', '仅自己可见'] },
       { key: 'topic', name: '参与话题', hint: '官方话题或活动名称' },
       people,
       ...(kind === 'photo'
@@ -179,21 +182,21 @@ export function checklist(pt, kind) {
 }
 export function manualLines(pt, kind, o) {
   return checklist(pt, kind)
-    .filter((f) => o?.[f.key])
+    .filter((f) => o?.[f.key] && !(pt === '小红书' && kind === 'video' && f.key === 'visibility'))
     .map((f) => f.name + ' · ' + o[f.key])
 }
 export function requiresManual(pt, kind, o) {
   if (pt === '抖音') return needsReview(kind, o)
   return (
     kind !== 'video' ||
-    pt === '小红书' ||
+    (pt === '小红书' && (o?.autoSubmit !== true || !o.visibility)) ||
     !!o?.manual ||
     manualLines(pt, kind, o).length > 0 ||
     (pt === '哔哩哔哩' && (!o?.category || !o?.copyright || o?.copyright === '转载'))
   )
 }
-export function describeChannel(pt, kind, o) {
-  if (pt === '抖音') return describeDy(kind, o)
+export function describeChannel(pt, kind, o, direct = false) {
+  if (pt === '抖音') return describeDy(kind, o, direct)
   if (!o || !channels[pt]) return []
   const lines = ['声明 · ' + (channels[pt].statements[o.statement] || '未指定')]
   if (pt === '哔哩哔哩' && kind !== 'photo') {
@@ -202,14 +205,36 @@ export function describeChannel(pt, kind, o) {
     if (o.source) lines.push('转载来源 · ' + o.source)
   }
   if (pt === '小红书' && o.collection) lines.push('笔记合集 · ' + o.collection)
+  if (pt === '小红书' && (kind === 'video' || direct)) {
+    lines.push('笔记可见范围 · ' + (o.visibility || '平台默认'))
+    if (!direct && !requiresManual(pt, kind, o)) lines.push('自动发布 · 确认后提交一次，自动核验笔记管理记录')
+  }
   if (pt === '快手' && kind === 'video') {
     if (o.product) lines.push('货架商品 · ' + o.product)
     if (o.noDownload) lines.push('禁止下载此作品')
   }
-  if (requiresManual(pt, kind, o))
+  if (direct && ['快手', '哔哩哔哩'].includes(pt) && o.visibility) lines.push('谁可以看 · ' + o.visibility)
+  if (!direct && requiresManual(pt, kind, o))
     lines.push('需在' + channels[pt].short + '页面完成确认', ...manualLines(pt, kind, o))
   return lines
 }
 export function taskOptions(t) {
-  return describeChannel(t.pt, t.kind, t.pt === '抖音' ? t.dy : t.channel)
+  const options = t.pt === '抖音' ? t.dy : t.channel
+  const lines = describeChannel(t.pt, t.kind, options, t.direct)
+  return t.direct ? ['工坊直发 · 单次提交', ...lines] : lines
+}
+
+// Only an explicit direct dispatch uses these rules. Old drafts and the CLI
+// keep their saved review and confirmation semantics.
+export function directIssue(pt, kind, o = {}) {
+  if (!supports(pt, kind)) return '此平台未接入该作品类型'
+  if (o?.manual) return '请关闭手动确认'
+  if (pt === '小红书' && !o?.visibility) return '请选择笔记可见范围'
+  if (pt === '哔哩哔哩' && kind !== 'photo') {
+    if (!o?.copyright || !o.category?.trim()) return '请选择稿件类型并填写分区'
+    if (o.copyright === '转载' && !o.source?.trim()) return '请填写转载来源'
+  }
+  const extras = pt === '抖音' ? pendingItems(o) : manualLines(pt, kind, { ...o, visibility: '' })
+  if (extras.length) return '直发暂不支持「' + extras[0].split(' · ')[0] + '」，请清空该项或保存草稿'
+  return ''
 }

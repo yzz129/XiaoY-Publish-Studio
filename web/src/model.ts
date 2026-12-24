@@ -1,6 +1,17 @@
 import { ref, computed, reactive } from 'vue'
-import { emptyDy, types } from '../shared/publish.js'
-import { channels, blankSettings, emptySettings, supports } from '../shared/channels.js'
+import { emptyDy as baseDy, types } from '../shared/publish.js'
+import { channels, blankSettings, emptySettings as baseSettings, supports } from '../shared/channels.js'
+export const desktop = typeof location !== 'undefined' && location.pathname === '/desktop'
+function emptyDy() {
+  const dy = baseDy()
+  if (desktop) dy.visibility = '仅自己可见'
+  return dy
+}
+function emptySettings() {
+  const settings = baseSettings()
+  if (desktop) for (const entry of Object.values(settings)) entry.visibility = '仅自己可见'
+  return settings
+}
 export type StudioPlatform = keyof typeof channels
 export type CopyFields = {
   title: string
@@ -11,9 +22,31 @@ export type CopyFields = {
   titles: Record<string, string>
 }
 export type Kind = keyof typeof types
-export type Account = { id: string; pt: string; name: string; ready: number; checked: number }
+export type Account = {
+  edge?: number
+  id: string
+  pt: string
+  name: string
+  ready: number
+  checked: number
+  nickname?: string
+  synced?: number
+  avatarAt?: number
+}
+export type LoginState = {
+  id: string
+  index: number
+  total: number
+  phase: string
+  message: string
+  running: boolean
+}
+export const avatarUrl = (a: Account) =>
+  a.avatarAt ? '/api/avatar?id=' + encodeURIComponent(a.id) + '&v=' + a.avatarAt : ''
 export type Platform = { pt: string; icon: string; goal: number; code: string; site: string }
 export type Job = {
+  width?: number
+  height?: number
   kind: Kind
   nativeAt?: number
   id: string
@@ -58,19 +91,26 @@ export const labels: Record<string, string> = {
   queued: '已排队',
   running: '执行中',
   verified: '已核验',
+  submitted: '平台已收稿',
+  withdrawn: '平台已撤回',
+  deleted: '平台已删除',
   confirmed: '人工已核对',
   review: '需核对',
   blocked: '未执行',
   cancelled: '已取消',
 }
-export const nav = ['工作台', '发布管理', '账号管理', '数据统计', '发布助手']
-export const routes = ['home', 'tasks', 'accounts', 'stats', 'compose']
+export const nav = ['工作台', '发布管理', '账号管理', '数据统计', '发布助手', '互动作品']
+export const routes = ['home', 'tasks', 'accounts', 'stats', 'compose', 'frog']
 export const page = ref(Math.max(0, routes.indexOf(location.hash.slice(1))))
+export const worksTarget = ref<{ id: string; kind?: Kind; query?: string }>()
 export const home = reactive<{
   platforms: Platform[]
   accounts: Account[]
+  statsSync?: boolean
+  login?: LoginState | null
   recent: Job[]
   counts: Record<string, number>
+  otherQueue?: number
 }>({ platforms: [], accounts: [], recent: [], counts: {} })
 export const primary = computed(() => home.platforms.filter((p) => p.goal))
 export const icon = (pt: string) => home.platforms.find((p) => p.pt === pt)?.icon
@@ -238,6 +278,16 @@ export function review(ids: string[]) {
     details.value = undefined
   })
 }
+export function publishDrafts(jobs: Job[]) {
+  return act(async () => {
+    const rows = jobs.map(({ id, account, updated }) => ({ id, account, updated }))
+    const result = await api('publish-drafts', { action: 'publish', rows })
+    details.value = undefined
+    tasks()
+    notify(result.ids.length + ' 条直发任务已入队')
+    await refresh()
+  })
+}
 export function cancelTask(id: string) {
   return act(async () => {
     await api('cancel', { id })
@@ -260,6 +310,21 @@ export function submit() {
     tasks()
     notify('已加入执行队列，可在发布管理查看回执')
     await refresh()
+  })
+}
+export function restoreVideo(t: Detail) {
+  if (
+    !window.confirm(
+      '已在小红书检查已发布、审核中和草稿，确认「' +
+        t.filename +
+        '」未发布？恢复后保留素材和文案，清除排期与自动发布选择，不会立即投稿。'
+    )
+  )
+    return
+  return act(async () => {
+    await api('restore-video', { id: t.id, confirm: t.id, updated: t.updated })
+    await refresh()
+    notify('已恢复为草稿，点「编辑草稿」可修改发布方式')
   })
 }
 export function resolveTask(id: string, state: 'confirmed' | 'cancelled') {
@@ -295,7 +360,9 @@ export function reuse(d: Detail) {
     return
   const at = d.dy?.nativeAt || d.scheduled
   const time =
-    at > Date.now() ? new Date(at - new Date(at).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
+    at > Date.now() || (at && desktop && d.state === 'draft')
+      ? new Date(at - new Date(at).getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+      : ''
   const settings = emptySettings()
   if (d.pt !== '抖音' && Object.hasOwn(settings, d.pt))
     Object.assign(

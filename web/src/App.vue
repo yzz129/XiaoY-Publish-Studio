@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { emptyDy, types, describeDy } from '../shared/publish.js'
 import { taskOptions, requiresManual, typeLabel } from '../shared/channels.js'
-import { copyText, restoreEditor } from './model'
+import { copyText, restoreEditor, worksTarget, desktop } from './model'
+import PlatformWorks from './PlatformWorks.vue'
 import { onMounted, onUnmounted, defineAsyncComponent, watch } from 'vue'
 import {
   House,
@@ -9,6 +10,7 @@ import {
   UsersRound,
   ChartNoAxesCombined,
   WandSparkles,
+  Gamepad2,
   Plus,
   CloudCheck,
   CloudOff,
@@ -37,12 +39,13 @@ import {
   isBusy,
   act,
   cancelTask,
+  restoreVideo,
   resolveTask,
   reuse,
   submit,
+  publishDrafts,
   review,
   labels,
-  visit,
   fromPicker,
   uploading,
   pct,
@@ -56,12 +59,19 @@ const pages = [
   defineAsyncComponent(() => import('./Accounts.vue')),
   defineAsyncComponent(() => import('./Stats.vue')),
   defineAsyncComponent(() => import('./Compose.vue')),
+  defineAsyncComponent(() => import('./Frog.vue')),
 ]
-const icons = [House, SquarePlay, UsersRound, ChartNoAxesCombined, WandSparkles]
+const icons = [House, SquarePlay, UsersRound, ChartNoAxesCombined, WandSparkles, Gamepad2]
 let events: EventSource, wait: number
 watch([editor, details, pending], ([a, d, list]) => {
   if (a || d || list.length) toast.value = ''
 })
+function openWorks() {
+  const task = details.value
+  if (!task) return
+  worksTarget.value = { id: task.account, kind: task.kind, query: task.title }
+  details.value = undefined
+}
 function hide() {
   if (isBusy.value) return
   editor.value = undefined
@@ -106,6 +116,14 @@ watch(form, () => {
   autosave = window.setTimeout(persist, 220)
 })
 window.addEventListener('pagehide', persist)
+if (desktop)
+  window.addEventListener('beforeunload', (event) => {
+    persist()
+    if (isBusy.value || uploading.value || home.login?.running || home.counts.running || home.counts.queued) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+  })
 function save() {
   act(async () => {
     const old = editor.value?.id
@@ -154,7 +172,7 @@ onUnmounted(() => {
         <CloudCheck v-if="online" /><CloudOff v-else />{{
           online ? '本地服务已连接' : '正在连接，点击重试'
         }}</button
-      ><span>小Y发布工坊 · 网页版</span>
+      ><span>小Y发布工坊 · {{ desktop ? '桌面版' : '网页版' }}</span>
     </div>
   </footer>
   <input id="videos" hidden type="file" multiple accept="video/*,.mkv,.avi" @change="fromPicker($event)" />
@@ -163,6 +181,7 @@ onUnmounted(() => {
     本地导入 {{ uploading }} · {{ pct }}%<progress :value="pct" max="100" />
   </div>
   <Teleport to="body">
+    <PlatformWorks v-if="worksTarget" :target="worksTarget" />
     <div class="shade" v-if="editor || details || pending.length" @click.self="hide" @keydown.esc="hide">
       <section role="dialog" aria-modal="true" class="dialog panel">
         <button aria-label="关闭" class="close" @click="hide"><X /></button>
@@ -187,7 +206,7 @@ onUnmounted(() => {
             每个账号单独保存浏览器登录状态。{{
               home.platforms.find((p) => p.pt === editor?.pt)?.goal === 0
                 ? '这个平台可打开创作者中心，暂不支持自动发布。'
-                : '添加后请在独立浏览器窗口中扫码登录。'
+                : '添加后扫码登录，工坊将自动同步昵称和头像。'
             }}
           </p>
           <div class="actions">
@@ -260,13 +279,20 @@ onUnmounted(() => {
               >下载视频</a
             >
           </div>
+          <p v-if="details.state === 'draft'" class="hint">
+            一键发布会按草稿设置直接投稿。下方人工确认说明仅适用于「核对发布」。
+          </p>
           <p v-for="v in taskOptions(details)" class="xy-option">{{ v }}</p>
           <p class="copy">{{ details.description }}</p>
           <p>
             {{ details.tags }} {{ details.ai && !details.channel && !details.dy ? ' · 含 AI 生成内容' : '' }}
           </p>
           <p class="hint">
-            {{ details.filename }} ·
+            {{ details.filename }}
+            <template v-if="details.info?.width && details.info.height">
+              · {{ details.info.width }} × {{ details.info.height }}</template
+            >
+            ·
             {{
               details.dy?.nativeAt
                 ? '抖音平台排期'
@@ -276,6 +302,15 @@ onUnmounted(() => {
             }}
           </p>
           <div v-for="row in details.log" class="log"><Clock3 />{{ format(row.at) }}　{{ row.message }}</div>
+          <p
+            v-if="details.pt === '小红书' && details.kind === 'video' && details.state === 'review'"
+            class="hint"
+          >
+            先核对小红书的已发布、审核中和草稿。确认这版没有投稿后，可恢复为草稿重新编辑。
+            <button class="link" :disabled="isBusy" @click="restoreVideo(details)">
+              核对未发布后恢复草稿
+            </button>
+          </p>
           <div class="actions">
             <button
               v-if="['draft', 'queued'].includes(details.state)"
@@ -307,15 +342,21 @@ onUnmounted(() => {
             </button>
             <button
               v-if="details.state === 'draft'"
-              class="primary"
+              class="plain"
               @click="review([details.id])"
               :disabled="isBusy"
             >
               核对发布<ChevronRight />
             </button>
-            <button v-else class="plain" :disabled="isBusy" @click="visit({ id: details.account }, 'works')">
-              查看平台作品
+            <button
+              v-if="details.state === 'draft'"
+              class="primary"
+              :disabled="isBusy"
+              @click="publishDrafts([details])"
+            >
+              {{ details.scheduled || details.dy?.nativeAt ? '一键定时发布' : '一键发布' }}
             </button>
+            <button v-else class="plain" :disabled="isBusy" @click="openWorks">查询与撤回</button>
             <a v-if="details.link" class="link" target="_blank" rel="noreferrer" :href="details.link"
               >打开作品</a
             >
@@ -350,7 +391,11 @@ onUnmounted(() => {
             <p v-else-if="t.tags">{{ t.pt === '哔哩哔哩' ? '标签' : '话题' }} {{ t.tags }}</p>
             <p v-if="t.category && !t.channel">分区 {{ t.category }}</p>
             <p>
-              {{ t.filename }} · {{ t.cover ? '有封面' : t.kind === 'video' ? '平台选帧' : '平台确认封面' }}
+              {{ t.filename
+              }}<template v-if="t.info?.width && t.info.height">
+                · {{ t.info.width }} × {{ t.info.height }}</template
+              >
+              · {{ t.cover ? '有封面' : t.kind === 'video' ? '平台选帧' : '平台确认封面' }}
             </p>
             <p>
               {{

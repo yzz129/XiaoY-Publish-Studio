@@ -583,6 +583,7 @@ small {
   white-space: nowrap;
 }
 .tag.verified,
+.tag.submitted,
 .tag.running {
   background: var(--soft);
   color: var(--acc);
@@ -1285,3 +1286,6 @@ progress {
     transition: none !important;
   }
 }
+@media(max-width:1510px){.top nav:before,.top nav:after{display:none}.top nav button{padding-inline:clamp(7px,1vw,14px);gap:6px;font-size:clamp(15px,1.28vw,19px)}.top nav{gap:5px}}
+@media(max-width:1140px){.top nav button{padding-inline:7px;gap:5px;font-size:15px}.top nav{gap:3px}}
+@media(max-width:720px){.top nav button{padding-inline:1px;gap:3px;font-size:clamp(11px,2.9vw,13px);min-width:0}}

@@ -27,7 +27,18 @@ export async function setCopyright(page, o, verifyOnly = false) {
       },
       { name: o.copyright, click }
     )
-  if (verifyOnly) return read(false)
+  if (verifyOnly) {
+    if (!(await read(false))) return false
+    if (o.copyright !== '转载') return true
+    return page.evaluate((source) => {
+      const fields = [
+        ...document.querySelectorAll(
+          'input[placeholder*="转载来源"],input[placeholder*="视频来源"],textarea[placeholder*="转载来源"]'
+        ),
+      ].filter((e) => e.getClientRects().length)
+      return !!source && fields.length === 1 && fields[0].value.trim() === source
+    }, o.source)
+  }
   if (!(await read(true))) {
     await pause(350)
     if (!(await read(false))) return false
@@ -43,7 +54,7 @@ export function videoOptions(task) {
   const { pt } = task
   const o = task.channel || { category: task.category, statement: task.ai ? 'ai_generated' : 'none' }
   const result = {
-    manualFinish: requiresManual(pt, 'video', o),
+    manualFinish: !task.direct && requiresManual(pt, 'video', o),
     category: o.category || task.category || '',
     publishOptions: {},
     metadata: {
@@ -124,11 +135,11 @@ const tabLabels = {
   哔哩哔哩: { photo: ['发布动态', '发动态'], article: ['专栏投稿', '发布专栏', '写专栏'] },
   快手: { photo: ['发布图文', '图文发布', '上传图文', '发布图片'] },
 }
-export async function openEditor(page, pt, kind) {
+export async function openEditor(page, pt, kind, background = false) {
   check(supports(pt, kind), '平台不支持此类型')
   const url = creatorUrl(pt, kind)
   if (page.url() !== url) await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 })
-  await page.bringToFront()
+  if (!background) await page.bringToFront()
   if (!origin(page, pt, kind)) return false
   if (kind === 'video') return true
   const labels = tabLabels[pt]?.[kind] || []

@@ -1,0 +1,27 @@
+小Y发布工坊 1.1.0  |  Windows x64
+
+项目源码和对应版本的构建脚本
+https://github.com/yzz129/XiaoY-Publish-Studio/tree/v1.1.0
+https://github.com/yzz129/XiaoY-Publish-Studio/archive/refs/tags/v1.1.0.zip
+
+发布引擎使用 lhl 的 MatrixMedia 0.16.4 部分代码，适配脚本为 web/build-engine.mjs。
+上游许可 GPL-2.0-only 见 matrixmedia.txt，相关源码位于 web/vendor/matrixmedia。
+https://github.com/yzz129/XiaoY-Publish-Studio/tree/v1.1.0/web/vendor/matrixmedia
+
+公开构建的独立浏览器来自 ungoogled-chromium-windows 159.0.8154.112-1.1。
+https://github.com/ungoogled-software/ungoogled-chromium-windows/releases/tag/159.0.8154.112-1.1
+发布包使用该项目的 Windows x64 ZIP。Chromium 及相关项目许可见本目录的
+Chromium.txt、ungoogled-chromium.txt 和 ungoogled-chromium-windows.txt。
+浏览器内的第三方许可见 chrome://credits/。
+https://github.com/ungoogled-software/ungoogled-chromium
+https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.112/
+
+Node.js、Puppeteer、Vue、Three.js、Lucide 及其他依赖的许可见本目录相应文件。
+界面角色及字体沿用小Y声音工坊的项目素材。平台图标用于标识各自平台。
+https://github.com/yzz129/Yumi-Sound-Studio
+
+互动作品中的部分音效来自 Kenney 的 Interface Sounds、Digital Audio 和 Impact Sounds（CC0）。
+https://kenney.nl/assets/interface-sounds
+https://kenney.nl/assets/digital-audio
+https://kenney.nl/assets/impact-sounds
+https://creativecommons.org/publicdomain/zero/1.0/

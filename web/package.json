@@ -2,22 +2,27 @@
   "name": "xiaoy-web",
   "private": true,
   "type": "module",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "engines": {
     "node": ">=24.12.0"
   },
   "scripts": {
     "build": "vue-tsc --noEmit && node subset.mjs && vite build && node compress.mjs && node build-engine.mjs",
     "start": "node server/index.mjs",
+    "build:frog": "node src/frog/portable.mjs",
+    "test:frog": "node --test tests/frog.test.mjs tests/frog-sounds.test.mjs && node tests/frog-card.mjs && node tests/frog-browser.mjs",
     "test": "node --test tests/*.test.mjs",
-    "test:ui": "node tests/browser.mjs && node tests/platforms.mjs && node tests/channel-editors.mjs"
+    "test:ui": "node tests/browser.mjs && node tests/platforms.mjs && node tests/channel-editors.mjs && node tests/login-browser.mjs && node tests/xhs-browser.mjs && node tests/direct-browser.mjs"
   },
   "dependencies": {
+    "@open-dy/threejs": "0.1.1",
     "lucide-vue-next": "0.545.0",
     "puppeteer-core": "24.24.1",
+    "three": "0.160.1",
     "vue": "3.5.22"
   },
   "devDependencies": {
+    "@open-dy/interest-card-cli": "0.1.18",
     "@types/node": "24.9.1",
     "@vitejs/plugin-vue": "6.0.1",
     "esbuild": "0.25.12",

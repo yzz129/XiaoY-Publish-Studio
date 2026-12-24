@@ -13,7 +13,7 @@ const driver = {
 mkdirSync(resolve('../checks'), { recursive: true })
 const s = await serve({ port: 0, dir: mkdtempSync(resolve('../checks/ui-')), driver })
 const browser = await chromium.launch({
-  executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  executablePath: process.env.XY_CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
   headless: true,
 })
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
@@ -121,10 +121,29 @@ try {
   await button('导出 CSV').click()
   const file = await download
   assert.match(readFileSync(await file.path(), 'utf8'), /"0","123","",""/)
+  await page.locator('.first-day').waitFor()
+  const accounts = s.db.home().accounts
+  const calls = []
+  driver.collect = async (a, save) => {
+    calls.push(a.id)
+    if (a.id === accounts[1].id) return { metrics: {} }
+    const metrics = { fans: 25, likes: 12, comments: 3 }
+    return { metrics, ...(save && s.db.snapshot(a.id, metrics, '平台同步')) }
+  }
+  for (const a of accounts) s.db.markLogin(a.id, true)
+  await page.getByLabel('统计账号').selectOption({ index: 0 })
+  await page.getByText(/同步 3 个已验证账号/).waitFor()
+  await button('同步全部账号').click()
+  await page.getByText(/已更新 2 个账号，1 个未更新/).waitFor()
+  assert.deepEqual(calls, accounts.map((a) => a.id))
+  assert.deepEqual(await page.locator('.numbers strong').allTextContents(), ['25', '135', '6', '—'])
+  assert.equal(await page.getByText('未读取到累计数据，可手动补录').count(), 1)
+  await page.getByLabel('统计账号').selectOption({ index: 1 })
+  assert.deepEqual(await page.locator('.numbers strong').allTextContents(), ['0', '123', '3', '—'])
   assert.equal(s.db.home().counts.drafts, 5)
   assert.deepEqual(problems, [])
   console.log(
-    'PASS Chrome desktop, tablet, mobile · 10 icons · 3 accounts · 2 videos / 6 local tasks · editor persistence · login gate · filters · cancel · statistics & CSV'
+    'PASS Chromium desktop, tablet, mobile · 10 icons · 3 accounts · 2 videos / 6 local tasks · editor persistence · login gate · filters · cancel · statistics & CSV'
   )
 } catch (e) {
   console.log(

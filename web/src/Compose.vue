@@ -34,6 +34,7 @@ import {
   home,
   primary,
   byPt,
+  avatarUrl,
   icon,
   form,
   emptyForm,
@@ -56,11 +57,12 @@ import {
 import { types, downloads, visibility, pendingItems } from '../shared/publish.js'
 import {
   channels,
+  directIssue,
   supports,
   creatorUrl,
   manualLines,
   requiresManual,
-  describeChannel,
+  taskOptions,
   typeLabel,
 } from '../shared/channels.js'
 import { editingCopy as copy, type StudioPlatform, type Work } from './model'
@@ -153,6 +155,14 @@ function manualFor(pt: string) {
   const name = pt as StudioPlatform
   return requiresManual(pt, form.kind, name === '抖音' ? form.dy : form.channels[name])
 }
+function issueFor(pt: string) {
+  const name = pt as StudioPlatform
+  return directIssue(pt, form.kind, name === '抖音' ? form.dy : form.channels[name])
+}
+const problems = computed(() => [
+  ...targets.value.filter((a) => !a.ready).map((a) => a.pt + ' · ' + a.name + ' 请先验证登录'),
+  ...picked.value.filter(issueFor).map((pt) => pt + ' · ' + issueFor(pt)),
+])
 const meta = computed(() => {
   if (article.value)
     return [
@@ -170,13 +180,13 @@ const meta = computed(() => {
     return [
       ['全景文件', '使用已拼接的全景视频'],
       ['原始画质', '保留全景元数据'],
-      ['投稿方式', '抖音页核对全景效果'],
+      ['投稿方式', '全景编辑器直发'],
     ]
   if (form.platform === '小红书')
     return [
       ['视频笔记', '支持视频或图文'],
       ['笔记标题', '最多 20 字'],
-      ['封面建议', '竖版 3:4 · 平台确认'],
+      ['封面建议', '竖版 3:4 · 支持截帧'],
     ]
   if (form.platform === '哔哩哔哩')
     return [
@@ -245,19 +255,19 @@ const countLabel = computed(
 )
 const timingTip = computed(() =>
   form.timing === 'native'
-    ? '确认后立即上传到抖音排期，请选 2 小时后至 14 天内的整分钟。'
+    ? '点击后立即提交抖音排期，请选 2 小时后至 14 天内的整分钟。'
     : form.timing === 'local'
       ? '到点由本机执行，请保持开机、联网并运行网页服务。'
-      : '保存草稿仅存本地，核对并确认后才会上传。'
+      : '一键发布会直接向所选账号投稿。保存草稿仅存本地。'
 )
 const previewLines = computed(() =>
-  describeChannel(
-    form.platform,
-    form.kind,
-    hasDy.value
-      ? { ...form.dy, nativeAt: form.timing === 'native' && form.time ? new Date(form.time).getTime() : 0 }
-      : activeOptions.value
-  )
+  taskOptions({
+    pt: form.platform,
+    kind: form.kind,
+    direct: !issueFor(form.platform),
+    dy: { ...form.dy, nativeAt: form.timing === 'native' && form.time ? new Date(form.time).getTime() : 0 },
+    channel: activeOptions.value,
+  })
 )
 watch(
   () => form.platform,
@@ -393,7 +403,7 @@ function describeVideo(i: number) {
     .filter(Boolean)
     .join(' · ')
 }
-async function save(verify = false) {
+async function save(verify = false, direct = false) {
   let ids: string[] = []
   await act(async () => {
     if (!form.files.length && !article.value) throw Error(clip.value ? '请先选择视频' : '请先选择图片')
@@ -405,8 +415,10 @@ async function save(verify = false) {
     const at = form.timing === 'now' ? 0 : new Date(form.time).getTime()
     if (form.timing !== 'now' && (!at || at <= Date.now())) throw Error('请选择未来的日期和时间')
     const dy = { ...form.dy, nativeAt: form.timing === 'native' ? at : 0 }
-    const r = await api('draft', {
+    if (direct && problems.value.length) throw Error(problems.value[0])
+    const r = await api(direct ? 'publish' : 'draft', {
       ...form,
+      action: direct ? 'publish' : undefined,
       dy,
       scheduled: form.timing === 'local' ? at : 0,
       ai: false,
@@ -417,8 +429,13 @@ async function save(verify = false) {
       localStorage.removeItem('xy-work-' + form.kind)
     } catch {}
     await refresh()
-    tasks('draft')
-    notify('已保存 ' + ids.length + ' 份草稿，尚未提交')
+    if (direct) {
+      tasks()
+      notify(ids.length + ' 条直发任务已入队，可在发布管理查看各账号进度')
+    } else {
+      tasks('draft')
+      notify('已保存 ' + ids.length + ' 份草稿，尚未提交')
+    }
   })
   if (verify && ids.length) await review(ids)
 }
@@ -561,13 +578,15 @@ async function save(verify = false) {
             {{ showMore ? '收起' : '展开更多' }}<ChevronDown />
           </button>
         </div>
-        <div v-if="form.kind === 'video'" class="edit-grid permissions">
+        <div class="edit-grid permissions">
           <b>谁可以看</b>
           <div class="radios">
             <label class="check" v-for="v of visibility"
               ><input type="radio" name="visibility" v-model="form.dy.visibility" :value="v" />{{ v }}</label
             >
           </div>
+        </div>
+        <div v-if="form.kind === 'video'" class="edit-grid permissions">
           <b>允许保存</b>
           <div class="radios">
             <label class="check" v-for="v of downloads"
@@ -600,9 +619,7 @@ async function save(verify = false) {
             />
           </div>
           <h3>在抖音页选择</h3>
-          <p class="hint">
-            以下选项会记入任务清单。填写任意一项后，发布流程会停在抖音编辑页，等你选择对应条目并提交。
-          </p>
+          <p class="hint">以下额外选项仅用于核对发布。一键发布时请留空。</p>
           <div class="extra-grid">
             <label
               >@ 好友<input
@@ -752,7 +769,11 @@ async function save(verify = false) {
               :value="a.id"
               :disabled="!!uploading || isBusy"
               @change="selectAccount(p.pt, $event)"
-            />{{ a.name }}<small class="right">{{ a.ready ? '已验证' : '待登录' }}</small></label
+            /><img v-if="a.avatarAt" :src="avatarUrl(a)" class="target-avatar" alt="" /><span
+              class="target-label"
+              :title="a.nickname || a.name"
+              >{{ a.name }}</span
+            ><small class="right">{{ a.ready ? '已验证' : '待登录' }}</small></label
           >
         </div>
         <p v-if="targets.length && !platformCounts(form.platform)" class="hint warn">
@@ -808,27 +829,31 @@ async function save(verify = false) {
               >{{ channel.short }}创作者中心<ExternalLink
             /></a>
           </div>
-          <div class="plan-chips" v-if="picked.length > 1">
+          <div class="plan-chips" v-if="picked.length">
             <button v-for="p of picked" :key="p" @click="focus(p)" :aria-pressed="p === form.platform">
-              <img :src="icon(p)" alt="" /> {{ p }} · {{ manualFor(p) ? '人工确认' : '按设置提交' }}
+              <img :src="icon(p)" alt="" /> {{ p }} × {{ platformCounts(p) }} ·
+              {{ issueFor(p) ? '待设置' : '直发' }}
             </button>
           </div>
           <small>{{ timingTip }}</small>
-          <small v-if="manual"
-            >{{
-              form.kind === 'video'
-                ? channel.short + '需在平台确认后提交。'
-                : '将打开对应发布页，素材、正文和声明需在平台核对。'
-            }}{{ missing.length ? '另有 ' + missing.length + ' 项待选。' : '' }}</small
-          >
+          <small v-if="picked.includes('小红书') && form.channels.小红书.visibility">
+            小红书自动发布 · {{ form.channels.小红书.visibility }}
+          </small>
+          <small v-for="problem in problems" class="warn">{{ problem }}</small>
           <small v-if="form.timing === 'native' && (!onlyDouyin || manual)" class="warn"
             >请改用本机定时或立即发布。</small
           >
         </div>
         <div class="actions">
           <button class="plain" :disabled="!!uploading || isBusy" @click="save()"><Save />保存草稿</button
-          ><button class="primary" :disabled="!!uploading || isBusy" @click="save(true)">
-            <Send />核对发布
+          ><button class="plain" :disabled="!!uploading || isBusy" @click="save(true)">核对发布</button>
+          <button
+            class="primary direct-publish"
+            :disabled="!!uploading || isBusy || !amount || !targets.length || !!problems.length"
+            @click="save(false, true)"
+          >
+            <Send />{{ form.timing === 'now' ? '一键发布' : '一键定时发布'
+            }}<span v-if="amount && targets.length"> · {{ amount * targets.length }} 条</span>
           </button>
         </div>
       </section>

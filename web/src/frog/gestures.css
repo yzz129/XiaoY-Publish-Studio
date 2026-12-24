@@ -1,0 +1,77 @@
+.milk-hands {
+  position: absolute;
+  bottom: 4%;
+  left: 5%;
+  width: 90%;
+  height: 112px;
+  display: flex;
+  flex-direction: row;
+  justify-content: space-around;
+  align-items: center;
+  pointer-events: none;
+  opacity: 0;
+}
+.milk-hands-show {
+  animation: milk-flash 2s ease-out both;
+}
+.milk-swipe {
+  position: relative;
+  width: 31%;
+  height: 100%;
+}
+.milk-path,
+.milk-hand {
+  position: absolute;
+  left: 50%;
+}
+.milk-path {
+  width: 34px;
+  height: 61px;
+  margin-left: -17px;
+  top: 6px;
+}
+.milk-path-side {
+  width: 84px;
+  height: 35px;
+  margin-left: -42px;
+  top: 20px;
+}
+.milk-path-down {
+  transform: rotate(180deg);
+  top: 26px;
+}
+.milk-hand {
+  margin-left: -19px;
+  top: 28px;
+  width: 48px;
+  height: 52px;
+}
+.milk-hands-show .milk-hand-side {
+  animation: milk-horizontal 1s ease-in-out 2 both;
+}
+.milk-hands-show .milk-hand-up {
+  animation: milk-raise 1s ease-in-out 2 both;
+}
+.milk-hands-show .milk-hand-down {
+  animation: milk-lower 1s ease-in-out 2 both;
+}
+@keyframes milk-flash {
+  0%, 100% { opacity: 0; }
+  7%, 85% { opacity: 1; }
+}
+@keyframes milk-horizontal {
+  0%, 100% { transform: translateX(-23px) rotate(-8deg); }
+  50% { transform: translateX(23px) rotate(9deg); }
+}
+@keyframes milk-raise {
+  0%, 15% { transform: translateY(22px); opacity: 0; }
+  23% { opacity: 1; }
+  77% { transform: translateY(-11px); opacity: 1; }
+  94%, 100% { transform: translateY(-11px); opacity: 0; }
+}
+@keyframes milk-lower {
+  0%, 15% { transform: translateY(-10px); opacity: 0; }
+  23% { opacity: 1; }
+  77% { transform: translateY(23px); opacity: 1; }
+  94%, 100% { transform: translateY(23px); opacity: 0; }
+}

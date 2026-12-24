@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { typeLabel } from '../shared/channels.js'
+import { isBusy, publishDrafts } from './model'
 import { types } from '../shared/publish.js'
 import { ref, watch } from 'vue'
 import { ClipboardList, Plus, Search, ChevronLeft, ChevronRight } from 'lucide-vue-next'
@@ -68,8 +69,16 @@ function toggle() {
       <button class="link" v-if="table.rows.some((t) => t.state === 'draft')" @click="toggle">
         选择本页草稿
       </button>
-      <button class="primary" v-if="selection.length" @click="review(selection)">
+      <button class="plain" v-if="selection.length" @click="review(selection)">
         核对 {{ selection.length }} 条
+      </button>
+      <button
+        class="primary"
+        v-if="selection.length"
+        :disabled="isBusy"
+        @click="publishDrafts(table.rows.filter((t) => selection.includes(t.id)))"
+      >
+        一键发布 {{ selection.length }} 条
       </button>
     </div>
     <div class="empty tall" v-if="!table.count">
@@ -91,7 +100,9 @@ function toggle() {
         <div class="grow">
           <strong>{{ t.title }}</strong
           ><small
-            >{{ typeLabel(t.pt, t.kind) || types[t.kind] }} · {{ t.pt }} · {{ t.name }} · {{ t.id }}</small
+            >{{ typeLabel(t.pt, t.kind) || types[t.kind] }} · {{ t.pt }} · {{ t.name
+            }}<template v-if="t.width && t.height"> · {{ t.width }}×{{ t.height }}</template> ·
+            {{ t.id }}</small
           >
         </div>
         <span class="when"

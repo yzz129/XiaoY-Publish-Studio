@@ -467,6 +467,9 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
+.publish-setup .actions .direct-publish {
+  grid-column: 1 / -1;
+}
 .publish-setup .actions button {
   min-height: 45px;
   font-size: 18px;
@@ -921,4 +924,21 @@
   .studio .copy-toggle small {
     margin-left: 23px;
   }
+}
+
+.studio .pick .target-avatar {
+  flex: none;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.studio .pick .target-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio .pick small.right {
+  flex-shrink: 0;
 }

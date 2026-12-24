@@ -51,6 +51,49 @@ test('仅允许本机来源，变更须带专用请求头', async (t) => {
   assert.equal((await send('home', undefined, { origin: 'https://example.com' })).status, 403)
   assert.equal((await send('account', { pt: '快手', name: '1' }, { 'X-Xiaoy': '' })).status, 403)
 })
+test('小红书自动提交需显式开启和可见范围，恢复必须核实且不重发', async (t) => {
+  const { api, db, plan, add, upload } = await fixture(t)
+  const { id } = await add('双猫', '小红书')
+  db.markLogin(id, true)
+  const opt = { autoSubmit: true, statement: 'ai_generated' }
+  const p = await plan([id], { channels: { 小红书: opt } })
+  await assert.rejects(api('draft', p), /可见范围/)
+  Object.assign(opt, { visibility: '公开' })
+  const media = p.files[0]
+  Object.assign(media, { width: 1440, height: 2560, name: '双猫2K.mp4' })
+  const [job] = (await api('draft', p)).ids
+  const fresh = db.task(job)
+  assert.equal(videoOptions(fresh).manualFinish, false)
+  assert.equal(videoOptions({ ...fresh, channel: { ...opt, autoSubmit: undefined } }).manualFinish, true)
+  assert.equal(videoOptions({ ...fresh, channel: { ...opt, note: '补充设置' } }).manualFinish, true)
+  assert.equal(videoOptions({ ...fresh, channel: { ...opt, manual: true } }).manualFinish, true)
+  const restore = { id: job, confirm: job, updated: fresh.updated }
+  await assert.rejects(api('restore-video', restore), /重新核对/)
+  db.setState(job, 'review', '模拟执行中断')
+  const last = db.task(job)
+  restore.updated = last.updated
+  await assert.rejects(api('restore-video', { ...restore, confirm: 'wrong' }), /重新核对/)
+  await assert.rejects(api('restore-video', { ...restore, updated: 1 }), /重新核对/)
+  p.files[0].id = (await upload('different')).id
+  const [duplicate] = (await api('draft', p)).ids
+  await assert.rejects(api('check', { ids: [duplicate] }), /同名任务/)
+  await api('restore-video', restore)
+  const restored = db.task(job)
+  assert.equal(restored.video, fresh.video)
+  assert.equal(restored.state, 'draft')
+  assert.equal(restored.info.height, 2560)
+  assert.equal(restored.channel.autoSubmit, false)
+  assert.equal(restored.scheduled, 0)
+  assert.equal(restored.channel.statement, 'ai_generated')
+  assert.equal(restored.channel.visibility, '公开')
+  await assert.rejects(api('restore-video', restore), /重新核对/)
+  assert.equal(db.home().counts.queued, 0)
+  assert.equal((await api('account-browser', { id, edge: true })).ready, 0)
+  assert.equal(db.account(id).edge, 1)
+  assert.equal(db.task(job).account, id)
+  const dy = await add('其他账号')
+  assert.equal((await api('account-browser', { id: dy.id, edge: true })).edge, 1)
+})
 test('流式导入按内容去重，支持分段读取并校验文件', async (t) => {
   const { upload, send, db, dir } = await fixture(t)
   const [one, two] = await Promise.all([upload(), upload()])
@@ -448,4 +491,98 @@ test('B 站图文动态可省略本地标题，忽略视频封面、类型和分
   assert.equal(job.channel.copyright, undefined)
   assert.match(taskOptions(job).join(' '), /小Y/)
   assert.equal(requiresManual(job.pt, job.kind, job.channel), true)
+})
+
+test('一键发布 · 8 个独立账号、12 类组合、队列回执且不重发', async (t) => {
+  const sent = []
+  const { api, db, add, upload } = await fixture(t, async (job) => {
+    sent.push(job)
+    return { state: 'submitted', message: '已收稿' }
+  })
+  const all = ['抖音', '抖音', '抖音', '小红书', '小红书', '哔哩哔哩', '哔哩哔哩', '快手']
+  const ids = []
+  for (const [i, pt] of all.entries()) {
+    const account = await add('模拟' + i, pt)
+    db.markLogin(account.id, true)
+    ids.push(account.id)
+  }
+  const channels = {
+    小红书: { visibility: '仅自己可见' },
+    哔哩哔哩: { category: '动物圈', copyright: '自制' },
+    快手: { visibility: '公开' },
+  }
+  const image = await api('media?ext=.png', Buffer.from('offline-image'))
+  for (const [kind, n] of [
+    ['video', 8],
+    ['photo', 8],
+    ['article', 7],
+    ['panorama', 3],
+  ]) {
+    const media = kind === 'photo' ? image : await upload(kind)
+    const body = {
+      action: 'publish',
+      kind,
+      accounts: ids.slice(0, n),
+      title: kind,
+      description: '正文',
+      channels,
+      files: kind === 'article' ? [] : [{ id: media.id, name: kind, title: kind }],
+    }
+    const batch = await api('publish', body)
+    assert.equal(batch.ids.length, n)
+    await assert.rejects(api('publish', body), /相同/)
+  }
+  for (let n = 0; n < 100 && sent.length < 26; n++) await wait(20)
+  assert.equal(sent.length, 26)
+  assert.equal(new Set(sent.map((j) => j.pt + j.kind)).size, 12)
+  assert.equal(new Set(sent.map((j) => j.id)).size, 26)
+  for (const j of sent) {
+    assert.equal(j.direct, true)
+    assert.equal(db.task(j.id).state, 'submitted')
+    if (j.pt === '小红书' && j.kind === 'video') assert.equal(j.channel.autoSubmit, true)
+  }
+  assert.equal(db.home().counts.attention, 0)
+})
+
+test('直发 · 账号未就绪、设置不全、过期草稿、同名拦截均不产生半批任务', async (t) => {
+  const { api, db, add, plan } = await fixture(t)
+  const a = await add(),
+    b = await add('猫', '小红书')
+  db.markLogin(a.id, true)
+  const body = await plan([a.id, b.id], {
+    action: 'publish',
+    scheduled: Date.now() + 900000,
+    channels: { 小红书: { visibility: '公开' } },
+  })
+  await assert.rejects(api('publish', { ...body, action: '' }), /一键发布/)
+  await assert.rejects(api('publish', body), /验证账号/)
+  db.markLogin(b.id, true)
+  await assert.rejects(api('publish', { ...body, channels: {} }), /可见范围/)
+  await assert.rejects(api('publish', { ...body, dy: { manual: true } }), /手动确认/)
+  await assert.rejects(api('publish', { ...body, dy: { music: '指定音乐' } }), /配乐/)
+  assert.equal(db.list({}).count, 0)
+  const draft = await api('draft', body)
+  const rows = draft.ids.map((id) => db.task(id))
+  assert.equal(rows[0].direct, undefined)
+  await assert.rejects(
+    api('publish-drafts', { action: 'publish', rows: [rows[0], { ...rows[1], updated: 0 }] }),
+    /草稿已变化/
+  )
+  assert.equal(db.home().counts.drafts, 2)
+  assert.equal(db.home().counts.queued, 0)
+  await api('publish-drafts', { action: 'publish', rows })
+  assert.equal(db.home().counts.queued, 2)
+  await assert.rejects(api('publish-drafts', { action: 'publish', rows }), /已处理|已变化/)
+  db.setState(rows[1].id, 'review', '提交结果不确定')
+  await assert.rejects(
+    api('publish', {
+      ...body,
+      accounts: [b.id],
+      files: [
+        { id: (await api('media?ext=.mp4', Buffer.from('2K'))).id, name: '2k.mp4', title: rows[1].title },
+      ],
+    }),
+    /同名任务/
+  )
+  assert.equal(db.list({}).count, 2)
 })

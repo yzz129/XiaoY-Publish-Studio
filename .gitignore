@@ -15,6 +15,11 @@
 !/docs/guide/tasks.png
 !/docs/guide/review.png
 !/docs/guide/stats.png
+!/docs/guide/desktop-home.png
+!/docs/guide/desktop-compose.png
+!/docs/guide/desktop-accounts.png
+!/docs/guide/desktop-tasks.png
+!/docs/guide/desktop-stats.png
 !/docs/网页-发布助手.png
 !/docs/网页-小红书发布.png
 !/docs/网页-B站投稿.png
@@ -27,6 +32,7 @@
 !/web/build-engine.mjs
 !/web/compress.mjs
 !/web/index.html
+!/web/frog.html
 !/web/open.mjs
 !/web/package.json
 !/web/package-lock.json
@@ -40,6 +46,9 @@
 !/web/shared/
 !/web/src/
 !/web/tests/
+!/desktop/
+/desktop/out/
+/desktop/obj/
 !/web/vendor/
 # Rebuilt from assets by subset.mjs.
 /web/src/doodle.woff2
@@ -69,6 +78,11 @@
 *.mkv
 *.webm
 *.mp3
+# Runtime assets imported by the built-in interactive page.
+!/web/src/frog/cue-*.mp3
+!/web/src/frog/giggle.mp3
+!/web/src/frog/laugh.mp3
+!/web/src/frog/march.mp3
 *.wav
 *.zip
 *.7z

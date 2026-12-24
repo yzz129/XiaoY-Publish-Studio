@@ -13,6 +13,7 @@ import {
 } from 'lucide-vue-next'
 import {
   home,
+  desktop,
   byPt,
   primary,
   go,
@@ -124,6 +125,11 @@ function drop(e: DragEvent) {
         ><img src="/art/agent-celebrate.png" alt="" fetchpriority="high" />
       </div>
     </section>
+    <div v-if="home.otherQueue" class="panel queue-notice">
+      有 {{ home.otherQueue }} 条任务需要{{
+        desktop ? '网页版' : '桌面版'
+      }}执行。请先退出当前工坊，再打开对应版本。
+    </div>
     <section class="panel metrics">
       <button v-for="c in cards" @click="c.open">
         <span class="tile" :class="c.color"><component :is="c.icon" /></span
@@ -174,3 +180,12 @@ function drop(e: DragEvent) {
     </div>
   </div>
 </template>
+<style scoped>
+.queue-notice {
+  padding: 12px 18px;
+  border: 1px solid #eadbb9;
+  background: #fff8e7;
+  color: #80541c;
+  font-size: 15px;
+}
+</style>

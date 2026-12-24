@@ -61,6 +61,17 @@ await build({
           if (file === 'dy.js') {
             s = adapt(
               s,
+              'await clickDyPublish(page, isDraftMode);',
+              [
+                'if(data.submitDirect){',
+                '  await data.submitDirect();',
+                '  if(!nativeSchedule)return;',
+                '}',
+                'await clickDyPublish(page, isDraftMode);',
+              ].join('\n')
+            )
+            s = adapt(
+              s,
               'export default async function (page, data, window, event) {',
               [
                 'import {reserveNativeScheduleTask,finishNativeScheduleTask} from "../nativeScheduleGuard.js";',
@@ -114,12 +125,13 @@ await build({
               /export function getFailScreenshotDir\(\) \{[\s\S]*?\n\}/,
               'export function getFailScreenshotDir(){return require("path").join(__dirname,"../../web-data/failures")}'
             )
-          // Keep the XHS creator page open for a final human check, including its cover and declaration.
+          // Stage only. Never enter the legacy coordinate / second-click publisher.
+          // Browser-side submission and receipt checks live in server/xhs.mjs.
           if (file === 'xhs.js')
             s = adapt(
               s,
-              'await selectXhsCollection(page, data);',
-              'await selectXhsCollection(page,data); if(data.manualFinish){event.reply("puppeteerFile-done",{manual:true});return;}'
+              /await selectXhsCollection\(page, data\);[\s\S]*?\n  \} catch \(err\) \{\n    \/\/ 失败瞬间截图留证/,
+              'await selectXhsCollection(page,data); event.reply("puppeteerFile-done",{manual:"xhs"});return;\n  } catch (err) {\n    // 失败瞬间截图留证'
             )
           if (file === 'ks.js') {
             s = adapt(
@@ -130,7 +142,7 @@ await build({
             s = adapt(
               s,
               'await attachKsProductLink(page, link);\n      productAttachmentPending = false;\n    }',
-              'await attachKsProductLink(page, link);\n      productAttachmentPending = false;\n    }\n    if(data.manualFinish){event.reply("puppeteerFile-done",{manual:"ks"});return;}'
+              'await attachKsProductLink(page, link);\n      productAttachmentPending = false;\n    }\n    if(data.manualFinish){event.reply("puppeteerFile-done",{manual:"ks"});return;}\n    if(data.submitDirect){await data.submitDirect();return;}'
             )
           }
           if (file === 'blbl.js') {
@@ -171,7 +183,7 @@ await build({
             s = adapt(
               s,
               'const urlBefore = readPageUrl(page);',
-              'if(data.manualFinish){event.reply("puppeteerFile-done",{manual:"blbl"});return;} const urlBefore = readPageUrl(page);'
+              'if(data.manualFinish){event.reply("puppeteerFile-done",{manual:"blbl"});return;} if(data.submitDirect){await data.submitDirect();return;} const urlBefore = readPageUrl(page);'
             )
             s = adapt(s, 'clickCount: 2, delay: 200', 'clickCount: 1, delay: 200')
             s = s.replace(/console\.error\("❌ 输入(文件|标题|标签|类型|简介)失败", (err|e)\);/g, 'throw $2;')
